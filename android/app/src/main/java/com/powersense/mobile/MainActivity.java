@@ -13,13 +13,18 @@ import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.provider.Settings;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import org.json.*;
+import java.io.*;
+import java.util.concurrent.*;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
 
 public final class MainActivity extends Activity {
-    private static final int BG=0xff071e25, CARD=0xff102e36, TEXT=0xfff1faf7,
-        MUTED=0xffa0c3c1, ACCENT=0xff55e5b6;
+    private static final int BG=0xff081923, CARD=0xff102b37, TEXT=0xfff1faf7,
+        MUTED=0xffa3bdc7, ACCENT=0xff5de6b1, BORDER=0xff274552, AMBER=0xffffc477;
     private final BluetoothSerial serial=new BluetoothSerial();
     private BluetoothAdapter adapter;
     private BleSerial ble;
@@ -31,6 +36,23 @@ public final class MainActivity extends Activity {
     private Button connect, disconnect;
     private Chart chart;
     private long lastReading=0;
+    private double lastAmps=0;
+    private ReadingStore dataStore;
+    private final ExecutorService dbWorker=Executors.newSingleThreadExecutor();
+    private final ExecutorService network=Executors.newSingleThreadExecutor();
+    private SharedPreferences prefs;
+    private double voltage=230,pf=1,tariff=0,budget=0,alertAmps=0;
+    private String endpoint="";
+    private JSONArray profiles=new JSONArray();
+    private TextView watts,alert,dayEnergy,dayCost,dayStatus,budgetText,historyTotal,historyRows,cloudStatus,forecast,appliances,recommendations,profileList,connectionBadge;
+    private ProgressBar budgetProgress;
+    private HistoryBars historyBars;
+    private Button requestInsights;
+    private ScrollView[] pages=new ScrollView[4];
+    private Button[] tabs=new Button[4];
+    private int selectedTab=0,historyDays=1;
+    private boolean statsBusy=false,cloudBusy=false;
+    private long lastStatsRefresh=0;
     private boolean connected=false;
     private int session=0;
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -39,8 +61,9 @@ public final class MainActivity extends Activity {
     private final Runnable tick=new Runnable() {
         @Override public void run() {
             if(connected && lastReading>0 && SystemClock.elapsedRealtime()-lastReading>3000) {
-                updated.setText("Signal stale - no recent reading"); value.setText("-- A");
+                updated.setText("Signal stale - no recent reading"); value.setText("-- A");watts.setText("Estimated power -- W");
             }
+            if(SystemClock.elapsedRealtime()-lastStatsRefresh>5000)refreshStats();
             handler.postDelayed(this,1000);
         }
     };
@@ -50,7 +73,11 @@ public final class MainActivity extends Activity {
         BluetoothManager mgr=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE);
         adapter=mgr==null?null:mgr.getAdapter();
         ble=new BleSerial(getApplicationContext());
-        render();
+        prefs=getSharedPreferences("energy_settings",MODE_PRIVATE);
+        voltage=prefs.getFloat("voltage",230);pf=prefs.getFloat("pf",1);tariff=prefs.getFloat("tariff",0);budget=prefs.getFloat("budget",0);alertAmps=prefs.getFloat("alert_amps",0);endpoint=prefs.getString("endpoint","");
+        try{profiles=new JSONArray(prefs.getString("profiles","[]"));}catch(JSONException ignored){}
+        dataStore=new ReadingStore(getApplicationContext());
+        render();refreshStats();
         handler.post(tick);
     }
     private int dp(float x){return (int)(x*getResources().getDisplayMetrics().density+.5f);}
@@ -71,28 +98,199 @@ public final class MainActivity extends Activity {
         Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextColor(primary?BG:TEXT);
         b.setBackground(round(primary?ACCENT:0xff20464d,12)); b.setMinHeight(dp(48));return b;
     }
+    private GradientDrawable tileBackground(int color,int radius) {
+        GradientDrawable d=round(color,radius);d.setStroke(dp(1),BORDER);return d;
+    }
+    private void bold(TextView v){v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));}
+    private TextView metric(LinearLayout container,String label,String initial,int color) {
+        TextView l=text(label,11,MUTED);bold(l);add(container,l,8);
+        TextView n=text(initial,25,color);bold(n);add(container,n,0);return n;
+    }
+    private LinearLayout horizontal(){LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);return row;}
+    private LinearLayout flexTile(LinearLayout row,boolean right){
+        LinearLayout v=column();v.setPadding(dp(15),dp(15),dp(15),dp(15));v.setBackground(tileBackground(CARD,18));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);if(right)p.leftMargin=dp(10);row.addView(v,p);return v;
+    }
+    private LinearLayout makePage(int index,FrameLayout frame){
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);scroll.setClipToPadding(false);
+        LinearLayout root=column();root.setPadding(dp(18),dp(6),dp(18),dp(18));scroll.addView(root);
+        pages[index]=scroll;frame.addView(scroll,new FrameLayout.LayoutParams(-1,-1));return root;
+    }
     private void render() {
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
-        LinearLayout root=column();root.setPadding(dp(20),dp(20),dp(20),dp(24));scroll.addView(root);
-        TextView header=text("PowerSense",30,TEXT);header.setTypeface(null,Typeface.BOLD);add(root,header,2);
-        add(root,text("LIVE ENERGY MONITOR   /   BLUETOOTH",11,ACCENT),24);
+        LinearLayout shell=column();shell.setBackgroundColor(BG);
+        LinearLayout header=column();header.setPadding(dp(20),dp(12),dp(20),dp(11));add(shell,header,0);
+        LinearLayout top=horizontal();top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView logo=text("PowerSense",29,TEXT);bold(logo);top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
+        connectionBadge=text("OFFLINE",11,MUTED);bold(connectionBadge);connectionBadge.setPadding(dp(12),dp(7),dp(12),dp(7));connectionBadge.setBackground(round(CARD,16));top.addView(connectionBadge);add(header,top,3);
+        add(header,text("Understand your power. Manage your spend.",12,MUTED),0);
+        FrameLayout frame=new FrameLayout(this);shell.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout live=makePage(0,frame);buildLive(live);
+        LinearLayout history=makePage(1,frame);buildHistory(history);
+        LinearLayout insights=makePage(2,frame);buildInsights(insights);
+        LinearLayout settings=makePage(3,frame);buildSettings(settings);
+        LinearLayout nav=horizontal();nav.setPadding(dp(7),dp(6),dp(7),dp(9));nav.setBackgroundColor(0xff0d2531);
+        String[] names={"Live","History","Insights","Manage"};
+        for(int i=0;i<names.length;i++){final int index=i;Button b=button(names[i],false);b.setTextSize(12);b.setPadding(0,0,0,0);tabs[i]=b;LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),0,dp(3),0);nav.addView(b,p);b.setOnClickListener(v->showTab(index));}
+        shell.addView(nav,new LinearLayout.LayoutParams(-1,-2));
+        setContentView(shell);showTab(0);
+    }
+    private void showTab(int index){
+        selectedTab=index;
+        for(int i=0;i<pages.length;i++){pages[i].setVisibility(i==index?View.VISIBLE:View.GONE);tabs[i].setTextColor(i==index?BG:MUTED);tabs[i].setBackground(round(i==index?ACCENT:0xff0d2531,12));}
+        if(index==1||index==0)refreshStats();
+        if(index==2||index==3)refreshProfiles();
+    }
+    private void buildLive(LinearLayout root){
+        LinearLayout hero=column();hero.setPadding(dp(20),dp(19),dp(20),dp(16));
+        GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff143d43,0xff12303b,0xff122b37});gradient.setCornerRadius(dp(24));gradient.setStroke(dp(1),0xff296050);hero.setBackground(gradient);add(root,hero,12);
+        TextView tag=text("LIVE CURRENT  /  RMS",12,ACCENT);bold(tag);add(hero,tag,8);
+        value=text("-- A",55,TEXT);value.setTypeface(Typeface.create("sans-serif-light",Typeface.NORMAL));add(hero,value,0);
+        watts=text("Estimated power -- W",15,ACCENT);bold(watts);add(hero,watts,2);
+        updated=text("Waiting for a sensor reading",12,MUTED);add(hero,updated,12);
+        chart=new Chart();hero.addView(chart,new LinearLayout.LayoutParams(-1,dp(126)));
+        summary=text("The latest 120 readings",12,MUTED);add(hero,summary,0);
+        LinearLayout row=horizontal();LinearLayout a=flexTile(row,false),b=flexTile(row,true);
+        dayEnergy=metric(a,"TODAY / EST. ENERGY","0.000 kWh",TEXT);dayCost=metric(b,"TODAY / EST. COST","Set tariff",ACCENT);add(root,row,10);
+        dayStatus=text("Only time with recorded readings counts.",12,MUTED);add(root,dayStatus,14);
+        LinearLayout budgetCard=card(root);
+        TextView bl=text("MONTHLY BUDGET",12,MUTED);bold(bl);add(budgetCard,bl,8);
+        budgetText=text("Set a tariff and budget in Manage",16,TEXT);add(budgetCard,budgetText,10);
+        budgetProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);budgetProgress.setMax(100);budgetProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));budgetCard.addView(budgetProgress,new LinearLayout.LayoutParams(-1,dp(9)));add(budgetCard,text("Estimated from recorded current, voltage and power factor.",11,MUTED),0);
         LinearLayout link=card(root);
-        add(link,text("DEVICE CONNECTION",12,MUTED),10);
-        status=text("Not connected",16,TEXT);add(link,status,4);
-        deviceLabel=text("Choose Bluetooth Classic or LE",13,MUTED);add(link,deviceLabel,14);
-        connect=button("Select Bluetooth device",true); add(link,connect,8);connect.setOnClickListener(v->choose());
+        add(link,text("SENSOR CONNECTION",12,ACCENT),8);status=text("Not connected",15,TEXT);add(link,status,4);
+        deviceLabel=text("Choose Bluetooth Classic or LE",12,MUTED);add(link,deviceLabel,12);
+        connect=button("Connect sensor",true);add(link,connect,8);connect.setOnClickListener(v->choose());
         disconnect=button("Disconnect",false);add(link,disconnect,0);disconnect.setEnabled(false);disconnect.setOnClickListener(v->stop());
-        LinearLayout readings=card(root);
-        add(readings,text("AC CURRENT  /  RMS",12,MUTED),5);
-        value=text("-- A",54,ACCENT);value.setTypeface(null,Typeface.BOLD);add(readings,value,4);
-        updated=text("Waiting for a sensor reading",13,MUTED);add(readings,updated,16);
-        chart=new Chart();readings.addView(chart,new LinearLayout.LayoutParams(-1,dp(135)));
-        summary=text("No measurements yet",13,MUTED);add(readings,summary,0);
-        LinearLayout logs=card(root);add(logs,text("SERIAL DATA",12,MUTED),10);
-        raw=text("No incoming lines",13,TEXT);raw.setTypeface(Typeface.MONOSPACE);add(logs,raw,0);
-        LinearLayout future=card(root);add(future,text("CLOUD INSIGHTS",12,ACCENT),7);
-        add(future,text("Cloud forecasts are not connected in this prototype. Current readings are live sensor measurements, not energy or billing estimates.",14,MUTED),0);
-        setContentView(scroll);
+        alert=text("Readings and estimates are informational only.",12,MUTED);add(root,alert,12);
+        LinearLayout rawCard=card(root);Button rawToggle=button("Show serial diagnostics",false);add(rawCard,rawToggle,0);
+        raw=text("No incoming lines",12,TEXT);raw.setTypeface(Typeface.MONOSPACE);raw.setVisibility(View.GONE);add(rawCard,raw,0);
+        rawToggle.setOnClickListener(v->{boolean visible=raw.getVisibility()==View.VISIBLE;raw.setVisibility(visible?View.GONE:View.VISIBLE);rawToggle.setText(visible?"Show serial diagnostics":"Hide serial diagnostics");});
+    }
+    private void buildHistory(LinearLayout root){
+        TextView heading=text("Your energy history",25,TEXT);bold(heading);add(root,heading,3);
+        add(root,text("Readings are stored on this phone, even after closing the app.",13,MUTED),14);
+        LinearLayout filters=horizontal();String[] names={"Today","7 days","30 days"};int[] days={1,7,30};
+        for(int i=0;i<3;i++){final int n=days[i];Button x=button(names[i],i==0);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);p.setMargins(0,0,dp(5),0);filters.addView(x,p);x.setOnClickListener(v->{historyDays=n;for(int k=0;k<3;k++){Button f=(Button)filters.getChildAt(k);boolean is=days[k]==n;f.setBackground(round(is?ACCENT:0xff20464d,12));f.setTextColor(is?BG:TEXT);}refreshStats();});}add(root,filters,14);
+        LinearLayout card=card(root);
+        historyTotal=text("No saved readings",18,TEXT);bold(historyTotal);add(card,historyTotal,10);
+        historyBars=new HistoryBars();card.addView(historyBars,new LinearLayout.LayoutParams(-1,dp(150)));
+        add(card,text("Hourly recorded energy estimates (kWh)",12,MUTED),0);
+        LinearLayout detail=card(root);add(detail,text("RECENT HOURLY TOTALS",12,ACCENT),8);historyRows=text("No readings yet",13,TEXT);add(detail,historyRows,0);
+        Button export=button("Export all readings as CSV",true);add(root,export,8);export.setOnClickListener(v->exportReadings());
+        add(root,text("Unmonitored gaps are not counted as energy use. Reopen the app and reconnect to resume collection.",12,MUTED),0);
+    }
+    private void buildInsights(LinearLayout root){
+        TextView title=text("Energy intelligence",25,TEXT);bold(title);add(root,title,3);
+        add(root,text("Understand what might happen next.",14,MUTED),14);
+        LinearLayout c=card(root);TextView badge=text("CLOUD ANALYTICS",12,ACCENT);bold(badge);add(c,badge,8);
+        cloudStatus=text(endpoint.isEmpty()?"Not deployed yet. Your readings remain on this phone.":"Ready to request online analysis.",14,MUTED);add(c,cloudStatus,12);
+        requestInsights=button("Generate cloud insights",true);add(c,requestInsights,8);requestInsights.setOnClickListener(v->requestCloud());
+        add(c,text("Sends recent readings, hourly aggregates and appliance profiles to the configured HTTPS endpoint only when requested.",11,MUTED),0);
+        LinearLayout fc=card(root);add(fc,text("USAGE FORECAST",12,ACCENT),8);
+        forecast=text("Waiting for cloud analysis. Forecasts require recorded readings.",15,TEXT);add(fc,forecast,0);
+        LinearLayout ac=card(root);add(ac,text("POSSIBLE APPLIANCES",12,ACCENT),8);appliances=text("Add known appliance currents in Manage. Current alone cannot determine the exact device.",15,TEXT);add(ac,appliances,0);
+        LinearLayout rec=card(root);add(rec,text("MANAGEMENT TIPS",12,ACCENT),8);recommendations=text("Track your actual tariff, compare usage over time and switch off unnecessary loads.",14,TEXT);add(rec,recommendations,0);
+    }
+    private EditText field(LinearLayout l,String label,String content,boolean number) {
+        TextView lab=text(label,12,MUTED);add(l,lab,3);EditText e=new EditText(this);e.setText(content);e.setTextSize(15);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setSingleLine(true);
+        e.setInputType(number?android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL:android.text.InputType.TYPE_CLASS_TEXT);
+        e.setPadding(dp(12),dp(10),dp(12),dp(10));e.setBackground(tileBackground(0xff0b202a,12));add(l,e,10);return e;
+    }
+    private void buildSettings(LinearLayout root){
+        TextView title=text("Manage your electricity",24,TEXT);bold(title);add(root,title,3);add(root,text("Set assumptions, cost goals and device profiles.",13,MUTED),14);
+        LinearLayout c=card(root);
+        add(c,text("ENERGY ESTIMATE SETTINGS",12,ACCENT),10);
+        EditText ev=field(c,"Nominal voltage (V)",String.format(Locale.US,"%.0f",voltage),true);
+        EditText ep=field(c,"Assumed power factor (0.1 - 1)",String.format(Locale.US,"%.2f",pf),true);
+        EditText et=field(c,"Actual tariff (NGN / kWh; 0 = unset)",String.format(Locale.US,"%.2f",tariff),true);
+        EditText eb=field(c,"Monthly budget (NGN; 0 = unset)",String.format(Locale.US,"%.2f",budget),true);
+        EditText ea=field(c,"Current reminder threshold (A; 0 = off)",String.format(Locale.US,"%.2f",alertAmps),true);
+        Button save=button("Save energy settings",true);add(c,save,8);save.setOnClickListener(v->{try{
+            double nv=num(ev,100,260),np=num(ep,.1,1),nt=num(et,0,100000),nb=num(eb,0,1000000000),na=num(ea,0,100);
+            voltage=nv;pf=np;tariff=nt;budget=nb;alertAmps=na;dbWorker.execute(()->dataStore.newSession());
+            prefs.edit().putFloat("voltage",(float)nv).putFloat("pf",(float)np).putFloat("tariff",(float)nt).putFloat("budget",(float)nb).putFloat("alert_amps",(float)na).apply();
+            refreshStats();Toast.makeText(this,"Settings saved",Toast.LENGTH_SHORT).show();
+        }catch(IllegalArgumentException ex){Toast.makeText(this,ex.getMessage(),Toast.LENGTH_LONG).show();}});
+        add(c,text("Power and kWh are estimates from current, assumed voltage and power factor. Changes apply to future recordings.",12,MUTED),0);
+        LinearLayout devices=card(root);add(devices,text("APPLIANCE PROFILES",12,ACCENT),8);profileList=text("No profiles yet.",13,TEXT);add(devices,profileList,10);
+        Button addProfile=button("Add known appliance",true);add(devices,addProfile,8);addProfile.setOnClickListener(v->profileDialog());
+        Button remove=button("Remove a profile",false);add(devices,remove,0);remove.setOnClickListener(v->removeProfile());
+        LinearLayout api=card(root);add(api,text("OPTIONAL CLOUD ENDPOINT",12,ACCENT),8);
+        EditText url=field(api,"HTTPS analytics service URL",endpoint,false);url.setHint("https://your-cloud-service.example");
+        Button set=button("Save cloud endpoint",false);add(api,set,0);set.setOnClickListener(v->{try{String entered=url.getText().toString().trim();endpoint=entered.isEmpty()?"":CloudClient.base(entered);prefs.edit().putString("endpoint",endpoint).apply();cloudStatus.setText(endpoint.isEmpty()?"Cloud hosting is paused.":"Ready to request online analysis.");Toast.makeText(this,"Endpoint saved",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"Enter a valid HTTPS URL",Toast.LENGTH_LONG).show();}});
+        add(root,text("PowerSense is an informational prototype, not a certified electricity meter or safety monitor.",12,MUTED),0);
+    }
+    private double num(EditText e,double low,double high) {
+        try{double x=Double.parseDouble(e.getText().toString().trim());if(Double.isFinite(x)&&x>=low&&x<=high)return x;}catch(NumberFormatException ignored){}
+        throw new IllegalArgumentException("Check the settings values and permitted ranges.");
+    }
+    private void refreshProfiles(){
+        if(profileList==null)return;
+        StringBuilder s=new StringBuilder();
+        for(int i=0;i<profiles.length();i++){JSONObject p=profiles.optJSONObject(i);if(p!=null)s.append(p.optString("name")).append("  •  ").append(String.format(Locale.US,"%.2f A",p.optDouble("amps"))).append("\n");}
+        profileList.setText(s.length()==0?"No profiles yet.":s.toString().trim());
+    }
+    private void profileDialog(){
+        if(profiles.length()>=30){Toast.makeText(this,"Maximum 30 profiles",Toast.LENGTH_SHORT).show();return;}
+        LinearLayout l=column();l.setPadding(dp(16),dp(10),dp(16),dp(4));EditText name=field(l,"Appliance name","",false);
+        EditText amps=field(l,"Known single-appliance RMS current (A)",connected&&lastReading>0?String.format(Locale.US,"%.2f",lastAmps):"",true);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Add appliance profile").setView(l).setPositiveButton("Save",null).setNegativeButton("Cancel",null).create();
+        d.setOnShowListener(x->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{String n=name.getText().toString().trim();if(n.isEmpty()||n.length()>50)throw new IllegalArgumentException("Enter a short appliance name");double a=num(amps,.01,100);JSONObject p=new JSONObject();p.put("name",n);p.put("amps",a);profiles.put(p);prefs.edit().putString("profiles",profiles.toString()).apply();refreshProfiles();d.dismiss();}catch(Exception ex){amps.setError(ex.getMessage());}}));d.show();
+    }
+    private void removeProfile(){
+        if(profiles.length()==0)return;
+        String[] labels=new String[profiles.length()];for(int i=0;i<labels.length;i++)labels[i]=profiles.optJSONObject(i).optString("name");
+        new AlertDialog.Builder(this).setTitle("Remove profile").setItems(labels,(d,w)->{profiles.remove(w);prefs.edit().putString("profiles",profiles.toString()).apply();refreshProfiles();}).setNegativeButton("Cancel",null).show();
+    }
+    private long dayStart(int days){Calendar c=Calendar.getInstance();c.set(Calendar.HOUR_OF_DAY,0);c.set(Calendar.MINUTE,0);c.set(Calendar.SECOND,0);c.set(Calendar.MILLISECOND,0);c.add(Calendar.DAY_OF_YEAR,1-days);return c.getTimeInMillis();}
+    private long monthStart(){Calendar c=Calendar.getInstance();c.set(Calendar.DAY_OF_MONTH,1);c.set(Calendar.HOUR_OF_DAY,0);c.set(Calendar.MINUTE,0);c.set(Calendar.SECOND,0);c.set(Calendar.MILLISECOND,0);return c.getTimeInMillis();}
+    private String money(double cost){return String.format(Locale.US,"NGN %,.2f",cost);}
+    private void refreshStats(){
+        if(dataStore==null||statsBusy||isFinishing())return;statsBusy=true;lastStatsRefresh=SystemClock.elapsedRealtime();
+        int days=historyDays;long today=dayStart(1),month=monthStart(),range=dayStart(days);
+        dbWorker.execute(()->{try{
+            ReadingStore.Summary d=dataStore.summary(today),m=dataStore.summary(month),h=dataStore.summary(range);
+            JSONArray hourly=dataStore.hourly(Math.max(range,System.currentTimeMillis()-168L*3600000));
+            runOnUiThread(()->{statsBusy=false;if(isFinishing())return;
+                dayEnergy.setText(String.format(Locale.US,"%.3f kWh",d.kwh));dayCost.setText(tariff>0?money(d.kwh*tariff):"Set tariff");
+                dayStatus.setText(String.format(Locale.US,"%,d readings today • %.1f min monitored",d.count,d.seconds/60));
+                double cost=m.kwh*tariff;budgetText.setText(tariff>0?(budget>0?money(cost)+" / "+money(budget):money(cost)+" this month • Set a budget"): "Set a tariff and budget in Manage");budgetProgress.setProgress(budget>0&&tariff>0?(int)Math.min(100,cost*100/budget):0);
+                historyTotal.setText(String.format(Locale.US,"%.3f kWh   •   %,d readings\n%.1f h monitored   •   Peak %.2f A",h.kwh,h.count,h.seconds/3600,h.peak));
+                historyBars.update(hourly);
+                StringBuilder rows=new StringBuilder();java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("dd MMM HH:mm",Locale.getDefault());
+                for(int i=hourly.length()-1;i>=0&&i>=hourly.length()-8;i--){JSONObject o=hourly.optJSONObject(i);rows.append(fmt.format(new Date(o.optLong("t")))).append("  •  ").append(String.format(Locale.US,"%.3f kWh  /  %.2f A avg",o.optDouble("kwh"),o.optDouble("avg"))).append("\n");}
+                historyRows.setText(rows.length()==0?"No saved readings yet.":rows.toString().trim());if(historyDays!=days)refreshStats();
+            });
+        }catch(Exception e){runOnUiThread(()->{statsBusy=false;dayStatus.setText("Reading history unavailable: "+e.getClass().getSimpleName());});}});
+    }
+    private void exportReadings(){
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/csv");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"PowerSense_readings.csv");startActivityForResult(i,73);
+    }
+    private void exportTo(Uri uri){
+        dbWorker.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot open file");dataStore.export(out);runOnUiThread(()->Toast.makeText(this,"CSV saved",Toast.LENGTH_SHORT).show());}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Export failed: "+e.getMessage(),Toast.LENGTH_LONG).show());}});
+    }
+    private void requestCloud(){
+        if(cloudBusy)return;if(endpoint.isEmpty()){cloudStatus.setText("Cloud hosting is paused. Configure an HTTPS endpoint in Manage to enable forecasts.");return;}
+        if(!connected&&lastReading==0){cloudStatus.setText("Connect your sensor and collect readings first, or request from stored history when available.");}
+        final String url=endpoint;final double v=voltage,p=pf,t=tariff;final String serialized=profiles.toString();
+        cloudBusy=true;requestInsights.setEnabled(false);cloudStatus.setText("Preparing readings for online analysis...");
+        dbWorker.execute(()->{try{
+            JSONObject payload=new JSONObject();payload.put("voltage",v);payload.put("power_factor",p);payload.put("tariff",t);payload.put("profiles",new JSONArray(serialized));
+            payload.put("recent",dataStore.recent(System.currentTimeMillis()-10*60*1000));payload.put("hourly",dataStore.hourly(System.currentTimeMillis()-7L*24*3600000));
+            network.execute(()->{try{JSONObject result=CloudClient.analyze(url,payload);runOnUiThread(()->showCloud(result));}catch(Exception ex){runOnUiThread(()->cloudError(ex.getMessage()));}});
+        }catch(Exception ex){runOnUiThread(()->cloudError(ex.getMessage()));}});
+    }
+    private void cloudError(String message){cloudBusy=false;requestInsights.setEnabled(true);cloudStatus.setText("Cloud unavailable: "+(message==null?"Network error":message));}
+    private void showCloud(JSONObject result){
+        cloudBusy=false;requestInsights.setEnabled(true);cloudStatus.setText("Analysis received • "+new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date()));
+        JSONObject fc=result.optJSONObject("forecast"),tom=result.optJSONObject("tomorrow");
+        String f=fc==null?"Collect at least 10 seconds of uninterrupted readings.":String.format(Locale.US,"Next load estimate %.2f A\nNext hour: %.3f kWh estimated\n%s\nValidation error: %.2f A",fc.optDouble("amps"),fc.optDouble("estimated_next_hour_kwh"),fc.optString("method"),fc.optDouble("mae_amps"));
+        if(fc!=null&&!fc.isNull("estimated_next_hour_cost"))f+="\nEstimated cost: "+money(fc.optDouble("estimated_next_hour_cost"));
+        f+="\n\n"+(tom==null?"Tomorrow: requires 18 monitored hours within the last 24.":String.format(Locale.US,"Tomorrow: %.3f kWh estimated (%s)",tom.optDouble("estimated_kwh"),tom.optString("method")));forecast.setText(f+"\nThese are conditional estimates, not guarantees.");
+        JSONArray list=result.optJSONArray("appliance_candidates");StringBuilder a=new StringBuilder();
+        if(list!=null)for(int i=0;i<list.length();i++){JSONObject candidate=list.optJSONObject(i);a.append(candidate.optString("name")).append(" • ").append(String.format(Locale.US,"%.2f A reference",candidate.optDouble("reference_amps"))).append("\n");}
+        appliances.setText(a.length()==0?"No close match to your known profiles.":a+"Possible matches only; simultaneous loads may produce similar current.");
+        JSONArray tips=result.optJSONArray("recommendations");StringBuilder r=new StringBuilder();if(tips!=null)for(int i=0;i<tips.length();i++)r.append("• ").append(tips.optString(i)).append("\n\n");recommendations.setText(r.toString().trim());
     }
     private boolean permitted(boolean le) {
         ArrayList<String> missing=new ArrayList<>();
@@ -194,21 +392,24 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);if(request==72 && result==RESULT_OK) chooseMode(pendingBle);
+        if(request==73&&result==RESULT_OK&&data!=null&&data.getData()!=null)exportTo(data.getData());
     }
     private void begin(BluetoothDevice d,boolean le) {
         final int id=++session;
-        serial.disconnect();ble.disconnect();stopScan();
+        serial.disconnect();ble.disconnect();stopScan();dbWorker.execute(()->dataStore.newSession());
         try{adapter.cancelDiscovery();}catch(SecurityException ignored){}
         samples.clear();events.clear();chart.invalidate();raw.setText("Waiting for serial data...");
-        summary.setText("No measurements yet");value.setText("-- A");lastReading=0;
+        summary.setText("No measurements yet");value.setText("-- A");watts.setText("Estimated power -- W");lastReading=0;
         updated.setText("Waiting for a sensor reading");
         deviceLabel.setText(label(d)+"  /  "+(le?"BLE":"Classic")+"  /  "+d.getAddress());
         BluetoothSerial.Listener listener=new BluetoothSerial.Listener(){
             public void state(String s,boolean linked,boolean busy){runOnUiThread(()->{
                 if(session!=id||isFinishing())return;
                 connected=linked;
+                connectionBadge.setText(linked?"LIVE":busy?"CONNECTING":"OFFLINE");connectionBadge.setTextColor(linked?ACCENT:MUTED);
+                if(!linked&&!busy)dbWorker.execute(()->dataStore.newSession());
                 status.setText(s);connect.setEnabled(!busy&&!linked);disconnect.setEnabled(busy||linked);
-                if(!linked&&!busy){value.setText("-- A");updated.setText("Not receiving readings");}
+                if(!linked&&!busy){value.setText("-- A");watts.setText("Estimated power -- W");updated.setText("Not receiving readings");}
             });}
             public void reading(String line){runOnUiThread(()->{if(session==id&&!isFinishing()) display(line);});}
         };
@@ -223,8 +424,11 @@ public final class MainActivity extends Activity {
     private void display(String line) {
         if(events.size()==6)events.removeFirst();events.addLast(line);raw.setText(String.join("\n",events));
         Double amps=ReadingParser.current(line);
-        if(amps==null){updated.setText("Invalid or clipped reading: "+line);value.setText("-- A");return;}
-        lastReading=SystemClock.elapsedRealtime();
+        if(amps==null){updated.setText("Invalid or clipped reading: "+line);value.setText("-- A");watts.setText("Estimated power -- W");dbWorker.execute(()->dataStore.newSession());return;}
+        lastReading=SystemClock.elapsedRealtime();lastAmps=amps;
+        final long timestamp=System.currentTimeMillis();final double v=voltage,p=pf,a=amps;dbWorker.execute(()->{try{dataStore.record(timestamp,a,v,p);}catch(Exception e){runOnUiThread(()->dayStatus.setText("Could not save reading: "+e.getClass().getSimpleName()));}});
+        watts.setText(String.format(Locale.US,"Estimated power %.0f W",EnergyMath.estimatedWatts(amps,voltage,pf)));
+        alert.setText(alertAmps>0&&amps>=alertAmps?"Current is above your chosen reminder threshold.":"Readings and estimates are informational only.");alert.setTextColor(alertAmps>0&&amps>=alertAmps?AMBER:MUTED);
         status.setText("Connected - receiving data");
         value.setText(String.format(Locale.US,"%.2f A",amps));
         updated.setText("Live  •  "+new java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(new Date()));
@@ -233,11 +437,12 @@ public final class MainActivity extends Activity {
         summary.setText(String.format(Locale.US,"Avg %.2f A   •   Peak %.2f A   •   %d samples",sum/samples.size(),max,samples.size()));
     }
     private void stop() {
-        session++;serial.disconnect();ble.disconnect();stopScan();connected=false;lastReading=0;
+        session++;serial.disconnect();ble.disconnect();stopScan();dbWorker.execute(()->dataStore.newSession());connected=false;lastReading=0;
+        connectionBadge.setText("OFFLINE");connectionBadge.setTextColor(MUTED);watts.setText("Estimated power -- W");
         status.setText("Disconnected");connect.setEnabled(true);disconnect.setEnabled(false);
         value.setText("-- A");updated.setText("Not receiving readings");
     }
-    @Override protected void onDestroy(){session++;stopScan();serial.disconnect();if(ble!=null)ble.disconnect();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){session++;stopScan();serial.disconnect();if(ble!=null)ble.disconnect();handler.removeCallbacksAndMessages(null);dbWorker.execute(()->dataStore.close());dbWorker.shutdown();network.shutdownNow();super.onDestroy();}
     private final class Chart extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         Chart(){super(MainActivity.this);}
@@ -255,4 +460,20 @@ public final class MainActivity extends Activity {
             canvas.drawPath(path,paint);if(n==1){paint.setStyle(Paint.Style.FILL);canvas.drawCircle(w/2,bottom-(float)(samples.peek()/max)*(bottom-top),dp(3),paint);}
         }
     }
+    private final class HistoryBars extends View {
+        private JSONArray values=new JSONArray();private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        HistoryBars(){super(MainActivity.this);}
+        void update(JSONArray data){values=data;invalidate();}
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);float w=getWidth(),h=getHeight(),top=dp(15),bottom=h-dp(20);
+            paint.setColor(BORDER);paint.setStrokeWidth(dp(1));for(int k=0;k<4;k++){float y=top+(bottom-top)*k/3;canvas.drawLine(0,y,w,y,paint);}
+            if(values.length()==0){paint.setColor(MUTED);paint.setTextSize(dp(13));canvas.drawText("No saved data yet",dp(8),h/2,paint);return;}
+            int count=Math.min(24,values.length()),start=values.length()-count;double max=.001;
+            for(int i=start;i<values.length();i++)max=Math.max(max,values.optJSONObject(i).optDouble("kwh"));
+            float slot=w/count;
+            for(int i=0;i<count;i++){double x=values.optJSONObject(start+i).optDouble("kwh");float height=(float)(x/max)*(bottom-top);paint.setColor(ACCENT);canvas.drawRoundRect(slot*i+dp(2),bottom-height,slot*(i+1)-dp(2),bottom,dp(3),dp(3),paint);}
+            paint.setColor(MUTED);paint.setTextSize(dp(10));canvas.drawText(String.format(Locale.US,"%.3f kWh",max),0,dp(10),paint);
+        }
+    }
+
 }
