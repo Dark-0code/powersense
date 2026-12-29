@@ -39,11 +39,11 @@ public final class MainActivity extends Activity {
     private double lastAmps=0;
     private ReadingStore dataStore;
     private final ExecutorService dbWorker=Executors.newSingleThreadExecutor();
-    private final ExecutorService network=Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private double voltage=230,pf=1,tariff=0,budget=0,alertAmps=0;
-    private String endpoint="";
     private JSONArray profiles=new JSONArray();
+    private JSONArray training=new JSONArray();
+    private TextView trainingList;
     private TextView watts,alert,dayEnergy,dayCost,dayStatus,budgetText,historyTotal,historyRows,cloudStatus,forecast,appliances,recommendations,profileList,connectionBadge;
     private ProgressBar budgetProgress;
     private HistoryBars historyBars;
@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
     private ScrollView[] pages=new ScrollView[4];
     private Button[] tabs=new Button[4];
     private int selectedTab=0,historyDays=1;
-    private boolean statsBusy=false,cloudBusy=false;
+    private boolean statsBusy=false,cloudBusy=false,trainingBusy=false;
     private long lastStatsRefresh=0;
     private boolean connected=false;
     private int session=0;
@@ -75,8 +75,8 @@ public final class MainActivity extends Activity {
         adapter=mgr==null?null:mgr.getAdapter();
         ble=new BleSerial(getApplicationContext());
         prefs=getSharedPreferences("energy_settings",MODE_PRIVATE);
-        voltage=prefs.getFloat("voltage",230);pf=prefs.getFloat("pf",1);tariff=prefs.getFloat("tariff",0);budget=prefs.getFloat("budget",0);alertAmps=prefs.getFloat("alert_amps",0);endpoint=prefs.getString("endpoint","");
-        try{profiles=new JSONArray(prefs.getString("profiles","[]"));}catch(JSONException ignored){}
+        voltage=prefs.getFloat("voltage",230);pf=prefs.getFloat("pf",1);tariff=prefs.getFloat("tariff",0);budget=prefs.getFloat("budget",0);alertAmps=prefs.getFloat("alert_amps",0);
+        try{profiles=new JSONArray(prefs.getString("profiles","[]"));training=new JSONArray(prefs.getString("training","[]"));}catch(JSONException ignored){}
         dataStore=new ReadingStore(getApplicationContext());
         render();refreshStats();
         handler.post(tick);
@@ -197,15 +197,16 @@ public final class MainActivity extends Activity {
     }
     private void buildInsights(LinearLayout root){
         TextView title=text("Energy intelligence",25,TEXT);bold(title);add(root,title,3);
-        add(root,text("Understand what might happen next.",14,MUTED),14);
-        LinearLayout c=card(root);TextView badge=text("CLOUD ANALYTICS",12,ACCENT);bold(badge);add(c,badge,8);
-        cloudStatus=text(endpoint.isEmpty()?"Not deployed yet. Your readings remain on this phone.":"Ready to request online analysis.",14,MUTED);add(c,cloudStatus,12);
-        requestInsights=button("Generate cloud insights",true);add(c,requestInsights,8);requestInsights.setOnClickListener(v->requestCloud());
-        add(c,text("Sends recent readings, hourly aggregates and appliance profiles to the configured HTTPS endpoint only when requested.",11,MUTED),0);
+        add(root,text("Personalized models run privately on your phone.",14,MUTED),14);
+        LinearLayout c=card(root);TextView badge=text("ON-DEVICE MACHINE LEARNING",12,ACCENT);bold(badge);add(c,badge,8);
+        cloudStatus=text("Ready to analyze saved sensor data. No network required.",14,MUTED);add(c,cloudStatus,12);
+        requestInsights=button("Run AI analysis",true);add(c,requestInsights,8);requestInsights.setOnClickListener(v->requestLocal());
+        add(c,text("The forecast is fitted to recent current readings and checked against a simple baseline.",12,MUTED),0);
         LinearLayout fc=card(root);add(fc,text("USAGE FORECAST",12,ACCENT),8);
-        forecast=text("Waiting for cloud analysis. Forecasts require recorded readings.",15,TEXT);add(fc,forecast,0);
-        LinearLayout ac=card(root);add(ac,text("POSSIBLE APPLIANCES",12,ACCENT),8);appliances=text("Add known appliance currents in Manage. Current alone cannot determine the exact device.",15,TEXT);add(ac,appliances,0);
-        LinearLayout rec=card(root);add(rec,text("MANAGEMENT TIPS",12,ACCENT),8);recommendations=text("Track your actual tariff, compare usage over time and switch off unnecessary loads.",14,TEXT);add(rec,recommendations,0);
+        forecast=text("Collect at least 30 consecutive seconds of live readings to train a forecast.",15,TEXT);add(fc,forecast,0);
+        LinearLayout ac=card(root);add(ac,text("POSSIBLE APPLIANCES",12,ACCENT),8);appliances=text("Train the classifier with known single-load examples in Manage. Current alone cannot identify every appliance.",15,TEXT);add(ac,appliances,8);
+        Button train=button("Train an appliance",false);add(ac,train,0);train.setOnClickListener(v->trainDialog());
+        LinearLayout rec=card(root);add(rec,text("MANAGEMENT TIPS",12,ACCENT),8);recommendations=text("Compare recorded energy against your budget and switch off unnecessary loads.",14,TEXT);add(rec,recommendations,0);
     }
     private EditText field(LinearLayout l,String label,String content,boolean number) {
         TextView lab=text(label,12,MUTED);add(l,lab,3);EditText e=new EditText(this);e.setText(content);e.setTextSize(15);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setSingleLine(true);
@@ -231,9 +232,11 @@ public final class MainActivity extends Activity {
         LinearLayout devices=card(root);add(devices,text("APPLIANCE PROFILES",12,ACCENT),8);profileList=text("No profiles yet.",13,TEXT);add(devices,profileList,10);
         Button addProfile=button("Add known appliance",true);add(devices,addProfile,8);addProfile.setOnClickListener(v->profileDialog());
         Button remove=button("Remove a profile",false);add(devices,remove,0);remove.setOnClickListener(v->removeProfile());
-        LinearLayout api=card(root);add(api,text("OPTIONAL CLOUD ENDPOINT",12,ACCENT),8);
-        EditText url=field(api,"HTTPS analytics service URL",endpoint,false);url.setHint("https://your-cloud-service.example");
-        Button set=button("Save cloud endpoint",false);add(api,set,0);set.setOnClickListener(v->{try{String entered=url.getText().toString().trim();endpoint=entered.isEmpty()?"":CloudClient.base(entered);prefs.edit().putString("endpoint",endpoint).apply();cloudStatus.setText(endpoint.isEmpty()?"Cloud hosting is paused.":"Ready to request online analysis.");Toast.makeText(this,"Endpoint saved",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"Enter a valid HTTPS URL",Toast.LENGTH_LONG).show();}});
+        LinearLayout ml=card(root);add(ml,text("TRAIN APPLIANCE CLASSIFIER",12,ACCENT),8);
+        add(ml,text("Label an uninterrupted window when a known appliance is the only monitored load. No data leaves this phone.",13,MUTED),10);
+        trainingList=text("No training examples saved.",13,TEXT);add(ml,trainingList,10);
+        Button learn=button("Learn from live readings",true);add(ml,learn,8);learn.setOnClickListener(v->trainDialog());
+        Button forget=button("Remove a training example",false);add(ml,forget,0);forget.setOnClickListener(v->removeTraining());
         add(root,text("PowerSense is an informational prototype, not a certified electricity meter or safety monitor.",12,MUTED),0);
     }
     private double num(EditText e,double low,double high) {
@@ -245,6 +248,7 @@ public final class MainActivity extends Activity {
         StringBuilder s=new StringBuilder();
         for(int i=0;i<profiles.length();i++){JSONObject p=profiles.optJSONObject(i);if(p!=null)s.append(p.optString("name")).append("  •  ").append(String.format(Locale.US,"%.2f A",p.optDouble("amps"))).append("\n");}
         profileList.setText(s.length()==0?"No profiles yet.":s.toString().trim());
+        refreshTraining();
     }
     private void profileDialog(){
         if(profiles.length()>=30){Toast.makeText(this,"Maximum 30 profiles",Toast.LENGTH_SHORT).show();return;}
@@ -285,28 +289,100 @@ public final class MainActivity extends Activity {
     private void exportTo(Uri uri){
         dbWorker.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot open file");dataStore.export(out);runOnUiThread(()->Toast.makeText(this,"CSV saved",Toast.LENGTH_SHORT).show());}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Export failed: "+e.getMessage(),Toast.LENGTH_LONG).show());}});
     }
-    private void requestCloud(){
-        if(cloudBusy)return;if(endpoint.isEmpty()){cloudStatus.setText("Cloud hosting is paused. Configure an HTTPS endpoint in Manage to enable forecasts.");return;}
-        if(!connected&&lastReading==0){cloudStatus.setText("Connect your sensor and collect readings first, or request from stored history when available.");}
-        final String url=endpoint;final double v=voltage,p=pf,t=tariff;final String serialized=profiles.toString();
-        cloudBusy=true;requestInsights.setEnabled(false);cloudStatus.setText("Preparing readings for online analysis...");
-        dbWorker.execute(()->{try{
-            JSONObject payload=new JSONObject();payload.put("voltage",v);payload.put("power_factor",p);payload.put("tariff",t);payload.put("profiles",new JSONArray(serialized));
-            payload.put("recent",dataStore.recent(System.currentTimeMillis()-10*60*1000));payload.put("hourly",dataStore.hourly(System.currentTimeMillis()-7L*24*3600000));
-            network.execute(()->{try{JSONObject result=CloudClient.analyze(url,payload);runOnUiThread(()->showCloud(result));}catch(Exception ex){runOnUiThread(()->cloudError(ex.getMessage()));}});
-        }catch(Exception ex){runOnUiThread(()->cloudError(ex.getMessage()));}});
+    private static final class Window {
+        final double[] readings;final long start,end;
+        Window(double[] readings,long start,long end){this.readings=readings;this.start=start;this.end=end;}
     }
-    private void cloudError(String message){cloudBusy=false;requestInsights.setEnabled(true);cloudStatus.setText("Cloud unavailable: "+(message==null?"Network error":message));}
-    private void showCloud(JSONObject result){
-        cloudBusy=false;requestInsights.setEnabled(true);cloudStatus.setText("Analysis received • "+new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date()));
-        JSONObject fc=result.optJSONObject("forecast"),tom=result.optJSONObject("tomorrow");
-        String f=fc==null?"Collect at least 10 seconds of uninterrupted readings.":String.format(Locale.US,"Next load estimate %.2f A\nNext hour: %.3f kWh estimated\n%s\nValidation error: %.2f A",fc.optDouble("amps"),fc.optDouble("estimated_next_hour_kwh"),fc.optString("method"),fc.optDouble("mae_amps"));
-        if(fc!=null&&!fc.isNull("estimated_next_hour_cost"))f+="\nEstimated cost: "+money(fc.optDouble("estimated_next_hour_cost"));
-        f+="\n\n"+(tom==null?"Tomorrow: requires 18 monitored hours within the last 24.":String.format(Locale.US,"Tomorrow: %.3f kWh estimated (%s)",tom.optDouble("estimated_kwh"),tom.optString("method")));forecast.setText(f+"\nThese are conditional estimates, not guarantees.");
-        JSONArray list=result.optJSONArray("appliance_candidates");StringBuilder a=new StringBuilder();
-        if(list!=null)for(int i=0;i<list.length();i++){JSONObject candidate=list.optJSONObject(i);a.append(candidate.optString("name")).append(" • ").append(String.format(Locale.US,"%.2f A reference",candidate.optDouble("reference_amps"))).append("\n");}
-        appliances.setText(a.length()==0?"No close match to your known profiles.":a+"Possible matches only; simultaneous loads may produce similar current.");
-        JSONArray tips=result.optJSONArray("recommendations");StringBuilder r=new StringBuilder();if(tips!=null)for(int i=0;i<tips.length();i++)r.append("• ").append(tips.optString(i)).append("\n\n");recommendations.setText(r.toString().trim());
+    // Aggregate to a regular 1 Hz series; do not bridge missing seconds.
+    private Window window(JSONArray points,int maxSamples){
+        TreeMap<Long,double[]> grouped=new TreeMap<>();
+        for(int i=0;i<points.length();i++){
+            JSONObject p=points.optJSONObject(i);if(p==null)continue;long time=p.optLong("t")/1000;double x=p.optDouble("a");
+            if(!Double.isFinite(x)||x<0||x>100)continue;
+            double[] bin=grouped.computeIfAbsent(time,k->new double[2]);bin[0]+=x;bin[1]++;
+        }
+        List<Double> samples=new ArrayList<>();long last=-1;
+        for(Map.Entry<Long,double[]> e:grouped.entrySet()){
+            if(last>=0&&e.getKey()!=last+1)samples.clear();
+            samples.add(e.getValue()[0]/e.getValue()[1]);last=e.getKey();
+        }
+        int count=Math.min(maxSamples,samples.size());double[] series=new double[count];
+        for(int i=0;i<count;i++)series[i]=samples.get(samples.size()-count+i);
+        return new Window(series,(last-count+1)*1000,last*1000+999);
+    }
+    private List<LocalModels.Example> trainingExamples(JSONArray items){
+        ArrayList<LocalModels.Example> list=new ArrayList<>();
+        for(int i=0;i<items.length();i++){
+            JSONObject o=items.optJSONObject(i);if(o==null)continue;JSONArray arr=o.optJSONArray("features");if(arr==null||arr.length()!=LocalModels.FEATURES)continue;
+            double[] v=new double[arr.length()];boolean valid=true;for(int k=0;k<v.length;k++){v[k]=arr.optDouble(k,Double.NaN);valid&=Double.isFinite(v[k]);}
+            if(valid)list.add(new LocalModels.Example(o.optString("name"),v));
+        }return list;
+    }
+    private void refreshTraining(){
+        if(trainingList==null)return;
+        Map<String,Integer> counts=new TreeMap<>();for(int i=0;i<training.length();i++){JSONObject o=training.optJSONObject(i);if(o!=null)counts.merge(o.optString("name"),1,Integer::sum);}
+        StringBuilder b=new StringBuilder();for(Map.Entry<String,Integer> e:counts.entrySet())b.append(e.getKey()).append("  •  ").append(e.getValue()).append(" labeled windows\n");
+        trainingList.setText(b.length()==0?"No labeled examples. Aim for two or more windows per appliance and at least two appliances.":b.toString().trim()+"\n\nTwo appliances with two or more windows each are needed to classify.");
+    }
+    private void trainDialog(){
+        if(trainingBusy)return;
+        if(!connected||lastReading==0||SystemClock.elapsedRealtime()-lastReading>3000){Toast.makeText(this,"Connect the sensor and collect live readings first.",Toast.LENGTH_LONG).show();return;}
+        if(training.length()>=200){Toast.makeText(this,"Remove an older example before adding more.",Toast.LENGTH_LONG).show();return;}
+        LinearLayout layout=column();layout.setPadding(dp(16),dp(10),dp(16),dp(6));
+        add(layout,text("With the existing safe measurement setup, let one known appliance run for at least 20 consecutive seconds. Use a new time window for every example.",14,MUTED),8);
+        EditText input=field(layout,"Appliance label (same name for repeat samples)","",false);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Learn a current signature").setView(layout).setPositiveButton("Capture recent readings",null).setNegativeButton("Cancel",null).create();
+        d.setOnShowListener(x->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String name=input.getText().toString().trim();if(name.isEmpty()||name.length()>50){input.setError("Enter a label (1-50 characters)");return;}d.dismiss();captureTraining(name);}));
+        d.show();
+    }
+    private void captureTraining(String name){
+        if(trainingBusy)return;trainingBusy=true;long latestEnd=0;
+        for(int i=0;i<training.length();i++){JSONObject q=training.optJSONObject(i);if(q!=null)latestEnd=Math.max(latestEnd,q.optLong("end",0));}
+        final long after=Math.max(latestEnd+1,System.currentTimeMillis()-31000);
+        dbWorker.execute(()->{try{
+            Window w=window(dataStore.recent(after),20);
+            if(w.readings.length<20||System.currentTimeMillis()-w.end>3000)throw new IllegalArgumentException("Collect at least 20 new, uninterrupted seconds before labeling another window.");
+            if(LocalModels.mean(w.readings)<.05)throw new IllegalArgumentException("Current is near idle; wait for a known measurable load.");
+            double[] f=LocalModels.features(w.readings);JSONObject item=new JSONObject();JSONArray arr=new JSONArray();
+            for(double v:f)arr.put(v);item.put("name",name.trim());item.put("start",w.start);item.put("end",w.end);item.put("features",arr);
+            runOnUiThread(()->{trainingBusy=false;if(isFinishing())return;training.put(item);prefs.edit().putString("training",training.toString()).apply();refreshTraining();Toast.makeText(this,"Training example saved for "+name,Toast.LENGTH_LONG).show();});
+        }catch(Exception ex){runOnUiThread(()->{trainingBusy=false;if(!isFinishing())Toast.makeText(this,ex.getMessage(),Toast.LENGTH_LONG).show();});}});
+    }
+    private void removeTraining(){
+        if(training.length()==0)return;String[] options=new String[training.length()];
+        for(int i=0;i<options.length;i++){JSONObject q=training.optJSONObject(i);options[i]=q.optString("name")+" • "+new java.text.SimpleDateFormat("dd MMM HH:mm",Locale.getDefault()).format(new Date(q.optLong("end")));}
+        new AlertDialog.Builder(this).setTitle("Remove a labeled example").setItems(options,(d,w)->{training.remove(w);prefs.edit().putString("training",training.toString()).apply();refreshTraining();}).setNegativeButton("Cancel",null).show();
+    }
+    private void requestLocal(){
+        if(cloudBusy)return;
+        final double v=voltage,p=pf,t=tariff;final String examples=training.toString();
+        cloudBusy=true;requestInsights.setEnabled(false);cloudStatus.setText("Fitting and validating models on your phone...");
+        dbWorker.execute(()->{try{
+            Window w=window(dataStore.recent(System.currentTimeMillis()-10*60*1000),600);
+            LocalModels.Forecast fit=LocalModels.forecast(w.readings,1);
+            double[] current=Arrays.copyOfRange(w.readings,Math.max(0,w.readings.length-20),w.readings.length);
+            LocalModels.Classification match=LocalModels.classify(current,trainingExamples(new JSONArray(examples)));
+            JSONArray hourly=dataStore.hourly(System.currentTimeMillis()-24L*3600000);
+            double covered=0,kwh=0;
+            for(int i=0;i<hourly.length();i++){JSONObject o=hourly.optJSONObject(i);covered+=o.optDouble("seconds",0);kwh+=o.optDouble("kwh",0);}
+            final double hours=covered/3600,daily=hours>=18?kwh/hours*24:Double.NaN;
+            final boolean stale=w.readings.length>0&&System.currentTimeMillis()-w.end>3000;
+            runOnUiThread(()->showLocal(fit,match,hours,daily,v,p,t,stale));
+        }catch(Exception ex){runOnUiThread(()->{cloudBusy=false;requestInsights.setEnabled(true);cloudStatus.setText("Analysis unavailable: "+ex.getMessage());});}});
+    }
+    private void showLocal(LocalModels.Forecast f,LocalModels.Classification cls,double hours,double daily,double v,double p,double tariff,boolean stale){
+        cloudBusy=false;requestInsights.setEnabled(true);cloudStatus.setText("Analyzed on this device • "+new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date())+(stale?" • last recorded samples":""));
+        String prediction=f==null?"Need 30 consecutive seconds of readings to fit and validate the time-series model.":String.format(Locale.US,"%s\nNext reading: %.2f A\nNext-minute mean: %.2f A\nValidation MAE: %.3f A (baseline %.3f A)\n%d recent 1-second samples.",f.method,f.nextA,f.minuteA,f.mae,f.baselineMae,f.n);
+        if(f!=null){double est=f.minuteA*v*p/1000;prediction+=String.format(Locale.US,"\nIf the predicted mean is sustained: %.3f kWh over one hour.",est);if(tariff>0)prediction+="\nConditional hour cost: "+money(est*tariff);}
+        prediction+="\n\n"+(Double.isNaN(daily)?String.format(Locale.US,"Tomorrow baseline: %.1f of 18 monitored hours needed.",hours):String.format(Locale.US,"Tomorrow baseline: %.3f kWh if observed loads continue (coverage-adjusted historical estimate).",daily));if(!Double.isNaN(daily)&&tariff>0)prediction+="\nEstimated day cost: "+money(daily*tariff);
+        forecast.setText(prediction+"\nNot a guaranteed future bill.");
+        appliances.setText(cls.label==null?cls.reason:"Possible match: "+cls.label+"\nWeighted k-nearest neighbors: "+cls.matches+" of "+cls.k+" nearest training windows.\n"+cls.reason+(stale?" (last recorded load, not live).":""));
+        String tips="• Check recent history for avoidable sustained loads.\n\n";
+        if(f==null)tips+="• Keep recording to train the time-series forecast.\n\n";
+        if(cls.label==null)tips+="• Label more independent single-appliance windows; similar or combined loads remain ambiguous.\n\n";
+        if(tariff<=0)tips+="• Enter your actual electricity tariff to calculate cost estimates.\n\n";
+        tips+="• Estimates depend on voltage and power-factor assumptions. Use a rated meter for billing or safety decisions.";
+        recommendations.setText(tips);
     }
     private boolean permitted(boolean le) {
         ArrayList<String> missing=new ArrayList<>();
@@ -458,7 +534,7 @@ public final class MainActivity extends Activity {
         status.setText("Disconnected");connect.setEnabled(true);disconnect.setEnabled(false);
         value.setText("-- A");updated.setText("Not receiving readings");
     }
-    @Override protected void onDestroy(){session++;stopScan();serial.disconnect();if(ble!=null)ble.disconnect();handler.removeCallbacksAndMessages(null);dbWorker.execute(()->dataStore.close());dbWorker.shutdown();network.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){session++;stopScan();serial.disconnect();if(ble!=null)ble.disconnect();handler.removeCallbacksAndMessages(null);dbWorker.execute(()->dataStore.close());dbWorker.shutdown();super.onDestroy();}
     private final class Chart extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         Chart(){super(MainActivity.this);}

@@ -33,6 +33,8 @@ jobs:
           java -cp /tmp/powersense-test com.powersense.mobile.ReadingParserTest
           javac -d /tmp/powersense-test app/src/main/java/com/powersense/mobile/EnergyMath.java tests/EnergyMathTest.java
           java -cp /tmp/powersense-test com.powersense.mobile.EnergyMathTest
+          javac -d /tmp/powersense-test app/src/main/java/com/powersense/mobile/LocalModels.java tests/LocalModelsTest.java
+          java -cp /tmp/powersense-test com.powersense.mobile.LocalModelsTest
       - name: Build APK
         working-directory: android
         run: gradle --no-daemon :app:assembleDebug
@@ -46,4 +48,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" PowerSense.apk SHA256SUMS.txt --verify-tag --prerelease --title "PowerSense Android ${GITHUB_REF_NAME#android-v}" --notes "PowerSense dashboard: Bluetooth Classic and BLE, RMS current, SQLite history, estimated energy and cost, budgets, CSV export, appliance profiles and optional cloud API client. Android 8.0+. Close other Bluetooth terminal apps before connecting. This is a debug-signed test APK, not a production release. Hardware connection must be tested on a physical phone. Cloud forecasts are implemented but cloud hosting is paused."
+          gh release create "${GITHUB_REF_NAME}" PowerSense.apk SHA256SUMS.txt --verify-tag --prerelease --title "PowerSense Android ${GITHUB_REF_NAME#android-v}" --notes "PowerSense dashboard: Bluetooth Classic and BLE, RMS current, SQLite history, estimated energy and cost, budgets, CSV export, appliance profiles, on-device ridge autoregression and a trainable k-nearest-neighbor classifier. Android 8.0+. Close other Bluetooth terminal apps before connecting. This is a debug-signed test APK, not a production release. Hardware connection must be tested on a physical phone. On-device AI runs without internet permission. Cloud hosting remains paused."
