@@ -1,21 +1,25 @@
-# PowerSense Android prototype
+# PowerSense Android
 
-Native Java Android app for the PowerSense Arduino Nano / ACS712 project. Reads newline-delimited AC RMS amperes via Bluetooth Classic SPP (HC-05 / HC-06) or BLE UART notifications.
+Native Java application for Bluetooth Classic SPP and BLE UART current monitoring. Android 8.0+, JDK 17, SDK platform 35, Gradle 8.9.
 
-## Try it
-1. Keep the mains side disconnected until you have a safe, rated setup.
-2. For Classic, pair the module through Android Settings. For BLE, choose Bluetooth LE and scan for the module inside PowerSense. On Android 8-11, scanning requires Location permission and Location enabled.
-3. Disconnect Serial Bluetooth Terminal so the module is not occupied by another connection.
-4. Open PowerSense, allow Bluetooth/Nearby devices, choose Classic or LE, select the module. If a custom BLE UART profile is detected, select the receive/notify characteristic matching its terminal profile.
-5. Live amperage, recent samples and raw serial lines appear. The app marks stale data and rejects nonnumeric error lines.
+## Installation and connection
 
-For BLE, the app subscribes to UART notifications/indications (HM-10/CC254x, Nordic UART and Microchip receive characteristics, plus custom selection). Proprietary credit-based UART protocols may need device-specific handling. Connection failures display actual Android status/errors.
+Download a debug APK from [GitHub Releases](https://github.com/Dark-0code/powersense/releases). Close other terminal apps before trying to connect. Grant Bluetooth permissions; choose Classic or LE, then choose the module. BLE scans nearby devices and subscribes to UART notifications for supported profiles. The serial diagnostic view provides raw lines and actual connection errors. Export the CSV first if an older debug signature requires uninstalling a prototype. Don't connect exposed mains equipment to a breadboard.
 
-The Arduino's hardware UART is configured at 9600 baud; the module's UART baud must match. The Android RFCOMM socket itself does not set UART baud.
+## Features
 
-## Build in VS Code
-Requires Java 17, Android SDK platform 35, Android build-tools 35.0.0, and Gradle 8.9.
-Set JAVA_HOME and ANDROID_HOME and run `gradle :app:assembleDebug` (or `gradlew.bat :app:assembleDebug` if wrapper is available).
-APK: `app/build/outputs/apk/debug/app-debug.apk`.
+Overview: live current, estimated watts, live chart, daily energy/cost and monthly budget. Usage: timestamped SQLite history, today/7 days/30 days and CSV. Manage: editable assumptions, tariff, budget, reminders and named current profiles. Insights: on-device AR-3 ridge forecasting with chronological validation and weighted k-NN from labeled appliance examples. Cloud API source exists for future use, but latest Android build has no Internet permission.
 
-The app shows current, not true power or energy cost. Cloud ingestion, account security and forecasting are planned next; this prototype does not send any data to the internet. No secrets are embedded in the app.
+## Build
+
+```powershell
+gradlew.bat :app:assembleDebug
+```
+
+Use the configured Android SDK and JDK; APK output is app/build/outputs/apk/debug/app-debug.apk. Tests cover serial parsing, estimation math, and local ML forecast/classification behavior. The CI workflow builds and verifies the APK before publishing a debug prerelease.
+
+[Full technical documentation and connection guide](../docs/PROJECT_REPORT.md) · [BLE reference license](THIRD_PARTY_NOTICES.md)
+
+To train, capture two nonoverlapping 20-second windows for each of two known single monitored appliances. After 30 contiguous one-second current samples, tap Run AI analysis in Insights. Unknown or ambiguous classifications are intentionally rejected.
+
+The UI references the work of Creative Glue Lab (Ileana Marcut), not a copied visual asset. [Reference design](https://dribbble.com/shots/25445027-Energy-Management-Mobile-App).
