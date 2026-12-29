@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.*;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.*;
@@ -21,6 +22,11 @@ public final class MainActivity extends Activity {
         MUTED=0xffa0c3c1, ACCENT=0xff55e5b6;
     private final BluetoothSerial serial=new BluetoothSerial();
     private BluetoothAdapter adapter;
+    private BleSerial ble;
+    private boolean pendingBle;
+    private BluetoothLeScanner scanner;
+    private ScanCallback activeScan;
+    private AlertDialog scanDialog;
     private TextView status, deviceLabel, value, updated, raw, summary;
     private Button connect, disconnect;
     private Chart chart;
@@ -43,6 +49,7 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         BluetoothManager mgr=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE);
         adapter=mgr==null?null:mgr.getAdapter();
+        ble=new BleSerial(getApplicationContext());
         render();
         handler.post(tick);
     }
@@ -72,7 +79,7 @@ public final class MainActivity extends Activity {
         LinearLayout link=card(root);
         add(link,text("DEVICE CONNECTION",12,MUTED),10);
         status=text("Not connected",16,TEXT);add(link,status,4);
-        deviceLabel=text("Select a paired HC-05 / HC-06 module",13,MUTED);add(link,deviceLabel,14);
+        deviceLabel=text("Choose Bluetooth Classic or LE",13,MUTED);add(link,deviceLabel,14);
         connect=button("Select Bluetooth device",true); add(link,connect,8);connect.setOnClickListener(v->choose());
         disconnect=button("Disconnect",false);add(link,disconnect,0);disconnect.setEnabled(false);disconnect.setOnClickListener(v->stop());
         LinearLayout readings=card(root);
@@ -87,48 +94,116 @@ public final class MainActivity extends Activity {
         add(future,text("Cloud forecasts are not connected in this prototype. Current readings are live sensor measurements, not energy or billing estimates.",14,MUTED),0);
         setContentView(scroll);
     }
-    private boolean permitted() {
-        if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},71);return false;
+    private boolean permitted(boolean le) {
+        ArrayList<String> missing=new ArrayList<>();
+        if(Build.VERSION.SDK_INT>=31) {
+            if(checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED)
+                missing.add(Manifest.permission.BLUETOOTH_CONNECT);
+            if(checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)!=PackageManager.PERMISSION_GRANTED)
+                missing.add(Manifest.permission.BLUETOOTH_SCAN);
+        } else if(le && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
+        if(!missing.isEmpty()) { pendingBle=le; requestPermissions(missing.toArray(new String[0]),71); return false; }
         return true;
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
         super.onRequestPermissionsResult(request,permissions,grants);
-        if(request==71 && grants.length>0 && grants[0]==PackageManager.PERMISSION_GRANTED) choose();
-        else if(request==71) status.setText("Nearby devices permission is needed to connect.");
+        if(request==71) {
+            boolean all=grants.length>0;
+            for(int result:grants) all &= result==PackageManager.PERMISSION_GRANTED;
+            if(all) chooseMode(pendingBle);
+            else status.setText("Allow Bluetooth/Nearby devices; Android 8-11 also needs location permission for BLE scanning.");
+        }
     }
     private void choose() {
         if(adapter==null){status.setText("Bluetooth unavailable on this device.");return;}
-        if(!permitted())return;
+        new AlertDialog.Builder(this).setTitle("Connection type")
+            .setItems(new String[]{"Bluetooth Classic (HC-05 / HC-06)","Bluetooth LE (HM-10 / BLE UART)"},(d,w)->chooseMode(w==1))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void chooseMode(boolean le) {
+        pendingBle=le;
+        if(!permitted(le))return;
         try {
             if(!adapter.isEnabled()){startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),72);return;}
-            List<BluetoothDevice> devices=new ArrayList<>(adapter.getBondedDevices());
-            devices.sort(Comparator.comparing(d->label(d)));
-            if(devices.isEmpty()){
-                new AlertDialog.Builder(this).setTitle("Pair your Bluetooth module first")
-                    .setMessage("Pair your HC-05 or HC-06 in Android Bluetooth settings, then come back here.")
-                    .setPositiveButton("Bluetooth settings",(d,w)->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
-                    .setNegativeButton("Cancel",null).show();return;
+            if(le) scanBle(); else chooseClassic();
+        } catch(SecurityException e){status.setText("Bluetooth permission denied: "+e.getMessage());}
+    }
+    private void chooseClassic() {
+        List<BluetoothDevice> devices=new ArrayList<>();
+        for(BluetoothDevice d:adapter.getBondedDevices())if(d.getType()!=BluetoothDevice.DEVICE_TYPE_LE)devices.add(d);
+        devices.sort(Comparator.comparing(d->label(d)));
+        if(devices.isEmpty()){
+            new AlertDialog.Builder(this).setTitle("Pair your Classic module first")
+                .setMessage("Pair HC-05 or HC-06 in Android Bluetooth settings. For a BLE module, choose Bluetooth LE instead.")
+                .setPositiveButton("Bluetooth settings",(d,w)->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
+                .setNegativeButton("Cancel",null).show();return;
+        }
+        String[] names=new String[devices.size()];
+        for(int i=0;i<names.length;i++)names[i]=label(devices.get(i))+"\n"+devices.get(i).getAddress();
+        new AlertDialog.Builder(this).setTitle("Select paired Classic device")
+            .setItems(names,(d,w)->begin(devices.get(w),false))
+            .setNeutralButton("Pair another",(d,w)->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void stopScan() {
+        ScanCallback cb=activeScan;activeScan=null;
+        if(scanner!=null&&cb!=null)try{scanner.stopScan(cb);}catch(SecurityException ignored){}
+        scanner=null;
+    }
+    private void scanBle() {
+        stopScan();
+        scanner=adapter.getBluetoothLeScanner();
+        if(scanner==null){status.setText("BLE scanner unavailable.");return;}
+        List<BluetoothDevice> devices=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        List<String> names=new ArrayList<>();
+        ArrayAdapter<String> rows=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,names);
+        for(BluetoothDevice d:adapter.getBondedDevices()) {
+            if(d.getType()!=BluetoothDevice.DEVICE_TYPE_CLASSIC && seen.add(d.getAddress())){
+                devices.add(d);rows.add(label(d)+" [paired]\n"+d.getAddress());
             }
-            String[] names=new String[devices.size()];
-            for(int i=0;i<names.length;i++) names[i]=label(devices.get(i))+"\n"+devices.get(i).getAddress();
-            new AlertDialog.Builder(this).setTitle("Select paired device").setItems(names,(d,w)->begin(devices.get(w)))
-                .setNeutralButton("Pair another",(d,w)->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
-                .setNegativeButton("Cancel",null).show();
-        } catch(SecurityException e){status.setText("Bluetooth permission was denied.");}
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Scanning nearby BLE devices...")
+            .setAdapter(rows,(d,w)->{if(w<devices.size()){stopScan();begin(devices.get(w),true);}})
+            .setNegativeButton("Cancel",null).create();
+        scanDialog=dialog;
+        dialog.setOnDismissListener(d->{if(scanDialog==dialog){scanDialog=null;stopScan();}});
+        activeScan=new ScanCallback(){
+            @Override public void onScanResult(int type,ScanResult result){runOnUiThread(()->{
+                if(scanDialog!=dialog||activeScan!=this||isFinishing())return;
+                BluetoothDevice d=result.getDevice();
+                if(seen.add(d.getAddress())){
+                    devices.add(d);
+                    String name=result.getScanRecord()==null?null:result.getScanRecord().getDeviceName();
+                    rows.add((name==null?label(d):name)+"\n"+d.getAddress()+"  •  "+result.getRssi()+" dBm");
+                }
+            });}
+            @Override public void onScanFailed(int code){runOnUiThread(()->{
+                if(scanDialog==dialog){stopScan();dialog.setTitle("BLE scan failed: "+code);}
+            });}
+        };
+        dialog.show();
+        try {scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),activeScan);}
+        catch(RuntimeException e){stopScan();dialog.setTitle("BLE scan could not start");status.setText(String.valueOf(e.getMessage()));}
+        handler.postDelayed(()->{if(scanDialog==dialog){stopScan();dialog.setTitle(devices.isEmpty()?"No BLE devices found - retry or enable Location on Android 8-11":"Select nearby BLE module");}},12000);
     }
-    private String label(BluetoothDevice d){String n=d.getName();return n==null?"Unnamed Bluetooth device":n;}
+    private String label(BluetoothDevice d){
+        try{String n=d.getName();return n==null?"Unnamed Bluetooth device":n;}catch(SecurityException e){return "Bluetooth device";}
+    }
     @Override protected void onActivityResult(int request,int result,Intent data) {
-        super.onActivityResult(request,result,data);if(request==72 && result==RESULT_OK) choose();
+        super.onActivityResult(request,result,data);if(request==72 && result==RESULT_OK) chooseMode(pendingBle);
     }
-    private void begin(BluetoothDevice d) {
+    private void begin(BluetoothDevice d,boolean le) {
         final int id=++session;
+        serial.disconnect();ble.disconnect();stopScan();
+        try{adapter.cancelDiscovery();}catch(SecurityException ignored){}
         samples.clear();events.clear();chart.invalidate();raw.setText("Waiting for serial data...");
         summary.setText("No measurements yet");value.setText("-- A");lastReading=0;
         updated.setText("Waiting for a sensor reading");
-        deviceLabel.setText(label(d)+"  /  "+d.getAddress());
-        serial.connect(d,new BluetoothSerial.Listener(){
+        deviceLabel.setText(label(d)+"  /  "+(le?"BLE":"Classic")+"  /  "+d.getAddress());
+        BluetoothSerial.Listener listener=new BluetoothSerial.Listener(){
             public void state(String s,boolean linked,boolean busy){runOnUiThread(()->{
                 if(session!=id||isFinishing())return;
                 connected=linked;
@@ -136,7 +211,14 @@ public final class MainActivity extends Activity {
                 if(!linked&&!busy){value.setText("-- A");updated.setText("Not receiving readings");}
             });}
             public void reading(String line){runOnUiThread(()->{if(session==id&&!isFinishing()) display(line);});}
-        });
+        };
+        if(le) ble.connect(d,listener,(options,select)->{
+            if(session!=id||isFinishing())return;
+            new AlertDialog.Builder(this).setTitle("Choose BLE receive characteristic")
+
+                .setItems(options,(dlg,w)->select.accept(w))
+                .setOnCancelListener(dlg->stop()).setNegativeButton("Cancel",(dlg,w)->stop()).show();
+        }); else serial.connect(d,listener);
     }
     private void display(String line) {
         if(events.size()==6)events.removeFirst();events.addLast(line);raw.setText(String.join("\n",events));
@@ -151,11 +233,11 @@ public final class MainActivity extends Activity {
         summary.setText(String.format(Locale.US,"Avg %.2f A   •   Peak %.2f A   •   %d samples",sum/samples.size(),max,samples.size()));
     }
     private void stop() {
-        session++;serial.disconnect();connected=false;lastReading=0;
+        session++;serial.disconnect();ble.disconnect();stopScan();connected=false;lastReading=0;
         status.setText("Disconnected");connect.setEnabled(true);disconnect.setEnabled(false);
         value.setText("-- A");updated.setText("Not receiving readings");
     }
-    @Override protected void onDestroy(){session++;serial.disconnect();handler.removeCallbacks(tick);super.onDestroy();}
+    @Override protected void onDestroy(){session++;stopScan();serial.disconnect();if(ble!=null)ble.disconnect();handler.removeCallbacksAndMessages(null);super.onDestroy();}
     private final class Chart extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         Chart(){super(MainActivity.this);}

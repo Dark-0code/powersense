@@ -44,4 +44,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" PowerSense.apk SHA256SUMS.txt --verify-tag --prerelease --title "PowerSense Android ${GITHUB_REF_NAME#android-v}" --notes "First Bluetooth Classic prototype: paired HC-05/HC-06 connection, live RMS current in amperes, recent graph, and serial log. Android 8.0+. Close other Bluetooth terminal apps before connecting. This is a debug-signed test APK, not a production release. Hardware connection must be tested on a physical phone. Cloud forecasts are not enabled yet."
+          gh release create "${GITHUB_REF_NAME}" PowerSense.apk SHA256SUMS.txt --verify-tag --prerelease --title "PowerSense Android ${GITHUB_REF_NAME#android-v}" --notes "Bluetooth Classic SPP and BLE UART prototype: paired Classic modules, BLE scan and UART notifications, connection diagnostics, live RMS current, graph, and serial log. Android 8.0+. Close other Bluetooth terminal apps before connecting. This is a debug-signed test APK, not a production release. Hardware connection must be tested on a physical phone. Cloud forecasts are not enabled yet."
