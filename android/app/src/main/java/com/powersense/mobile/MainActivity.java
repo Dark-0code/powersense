@@ -23,8 +23,8 @@ import android.widget.*;
 import java.util.*;
 
 public final class MainActivity extends Activity {
-    private static final int BG=0xff081923, CARD=0xff102b37, TEXT=0xfff1faf7,
-        MUTED=0xffa3bdc7, ACCENT=0xff5de6b1, BORDER=0xff274552, AMBER=0xffffc477;
+    private static final int BG=0xffeaf1f2, CARD=0xfffcfdfc, TEXT=0xff183344,
+        MUTED=0xff627a84, ACCENT=0xff176d55, BORDER=0xffd8e4e5, AMBER=0xffa55b19, NAVY=0xff16364c;
     private final BluetoothSerial serial=new BluetoothSerial();
     private BluetoothAdapter adapter;
     private BleSerial ble;
@@ -69,7 +69,8 @@ public final class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
+        getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(CARD);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         BluetoothManager mgr=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE);
         adapter=mgr==null?null:mgr.getAdapter();
         ble=new BleSerial(getApplicationContext());
@@ -92,11 +93,11 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(gap);l.addView(v,p);
     }
     private LinearLayout card(LinearLayout root) {
-        LinearLayout l=column(); l.setPadding(dp(18),dp(18),dp(18),dp(18)); l.setBackground(round(CARD,18)); add(root,l,14); return l;
+        LinearLayout l=column(); l.setPadding(dp(18),dp(18),dp(18),dp(18)); l.setBackground(tileBackground(CARD,16)); add(root,l,14); return l;
     }
     private Button button(String label, boolean primary) {
-        Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextColor(primary?BG:TEXT);
-        b.setBackground(round(primary?ACCENT:0xff20464d,12)); b.setMinHeight(dp(48));return b;
+        Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextColor(primary?Color.WHITE:TEXT);
+        b.setBackground(primary?round(NAVY,12):tileBackground(CARD,12)); b.setMinHeight(dp(48));return b;
     }
     private GradientDrawable tileBackground(int color,int radius) {
         GradientDrawable d=round(color,radius);d.setStroke(dp(1),BORDER);return d;
@@ -120,57 +121,72 @@ public final class MainActivity extends Activity {
         LinearLayout shell=column();shell.setBackgroundColor(BG);
         LinearLayout header=column();header.setPadding(dp(20),dp(12),dp(20),dp(11));add(shell,header,0);
         LinearLayout top=horizontal();top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView logo=text("PowerSense",29,TEXT);bold(logo);top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-        connectionBadge=text("OFFLINE",11,MUTED);bold(connectionBadge);connectionBadge.setPadding(dp(12),dp(7),dp(12),dp(7));connectionBadge.setBackground(round(CARD,16));top.addView(connectionBadge);add(header,top,3);
-        add(header,text("Understand your power. Manage your spend.",12,MUTED),0);
+        TextView logo=text("PowerSense",26,TEXT);bold(logo);top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
+        connectionBadge=text("Not connected",12,MUTED);bold(connectionBadge);connectionBadge.setPadding(dp(12),dp(7),dp(12),dp(7));connectionBadge.setBackground(round(CARD,16));top.addView(connectionBadge);add(header,top,3);
+        add(header,text("Household energy monitor",13,MUTED),0);
         FrameLayout frame=new FrameLayout(this);shell.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout live=makePage(0,frame);buildLive(live);
         LinearLayout history=makePage(1,frame);buildHistory(history);
         LinearLayout insights=makePage(2,frame);buildInsights(insights);
         LinearLayout settings=makePage(3,frame);buildSettings(settings);
-        LinearLayout nav=horizontal();nav.setPadding(dp(7),dp(6),dp(7),dp(9));nav.setBackgroundColor(0xff0d2531);
-        String[] names={"Live","History","Insights","Manage"};
-        for(int i=0;i<names.length;i++){final int index=i;Button b=button(names[i],false);b.setTextSize(12);b.setPadding(0,0,0,0);tabs[i]=b;LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),0,dp(3),0);nav.addView(b,p);b.setOnClickListener(v->showTab(index));}
+        LinearLayout nav=horizontal();nav.setPadding(dp(7),dp(6),dp(7),dp(9));nav.setBackgroundColor(CARD);
+        String[] names={"Overview","Usage","Insights","Manage"};
+        for(int i=0;i<names.length;i++){final int index=i;Button b=button(names[i],false);b.setTextSize(11);b.setPadding(0,dp(4),0,dp(3));b.setGravity(Gravity.CENTER);b.setCompoundDrawablePadding(dp(1));tabs[i]=b;LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(54),1);p.setMargins(dp(3),0,dp(3),0);nav.addView(b,p);b.setOnClickListener(v->showTab(index));}
         shell.addView(nav,new LinearLayout.LayoutParams(-1,-2));
         setContentView(shell);showTab(0);
     }
     private void showTab(int index){
         selectedTab=index;
-        for(int i=0;i<pages.length;i++){pages[i].setVisibility(i==index?View.VISIBLE:View.GONE);tabs[i].setTextColor(i==index?BG:MUTED);tabs[i].setBackground(round(i==index?ACCENT:0xff0d2531,12));}
+        for(int i=0;i<pages.length;i++){pages[i].setVisibility(i==index?View.VISIBLE:View.GONE);tabs[i].setTextColor(i==index?NAVY:MUTED);tabs[i].setBackground(round(i==index?0xffe3edef:CARD,12));NavGlyph glyph=new NavGlyph(i,i==index?NAVY:MUTED);glyph.setBounds(0,0,dp(22),dp(22));tabs[i].setCompoundDrawables(null,glyph,null,null);}
         if(index==1||index==0)refreshStats();
         if(index==2||index==3)refreshProfiles();
     }
     private void buildLive(LinearLayout root){
-        LinearLayout hero=column();hero.setPadding(dp(20),dp(19),dp(20),dp(16));
-        GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff143d43,0xff12303b,0xff122b37});gradient.setCornerRadius(dp(24));gradient.setStroke(dp(1),0xff296050);hero.setBackground(gradient);add(root,hero,12);
-        TextView tag=text("LIVE CURRENT  /  RMS",12,ACCENT);bold(tag);add(hero,tag,8);
-        value=text("-- A",55,TEXT);value.setTypeface(Typeface.create("sans-serif-light",Typeface.NORMAL));add(hero,value,0);
+        LinearLayout sectionHeader=horizontal();sectionHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pageTitle=text("Energy overview",25,TEXT);bold(pageTitle);sectionHeader.addView(pageTitle,new LinearLayout.LayoutParams(0,-2,1));
+        TextView date=text(new java.text.SimpleDateFormat("d MMM",Locale.getDefault()).format(new Date()),13,MUTED);sectionHeader.addView(date);add(root,sectionHeader,12);
+        LinearLayout hero=column();hero.setPadding(dp(18),dp(18),dp(18),dp(15));hero.setBackground(tileBackground(CARD,17));add(root,hero,12);
+        LinearLayout title=horizontal();title.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading=text("Current consumption",16,TEXT);bold(heading);title.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        TextView badge=text("RMS",11,MUTED);badge.setPadding(dp(10),dp(5),dp(10),dp(5));badge.setBackground(round(BG,12));title.addView(badge);add(hero,title,10);
+        value=text("-- A",51,NAVY);value.setTypeface(Typeface.create("sans-serif-light",Typeface.NORMAL));add(hero,value,0);
         watts=text("Estimated power -- W",15,ACCENT);bold(watts);add(hero,watts,2);
-        updated=text("Waiting for a sensor reading",12,MUTED);add(hero,updated,12);
+        updated=text("Waiting for a sensor reading",12,MUTED);add(hero,updated,14);
         chart=new Chart();hero.addView(chart,new LinearLayout.LayoutParams(-1,dp(126)));
         summary=text("The latest 120 readings",12,MUTED);add(hero,summary,0);
-        LinearLayout row=horizontal();LinearLayout a=flexTile(row,false),b=flexTile(row,true);
-        dayEnergy=metric(a,"TODAY / EST. ENERGY","0.000 kWh",TEXT);dayCost=metric(b,"TODAY / EST. COST","Set tariff",ACCENT);add(root,row,10);
-        dayStatus=text("Only time with recorded readings counts.",12,MUTED);add(root,dayStatus,14);
-        LinearLayout budgetCard=card(root);
-        TextView bl=text("MONTHLY BUDGET",12,MUTED);bold(bl);add(budgetCard,bl,8);
-        budgetText=text("Set a tariff and budget in Manage",16,TEXT);add(budgetCard,budgetText,10);
-        budgetProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);budgetProgress.setMax(100);budgetProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));budgetCard.addView(budgetProgress,new LinearLayout.LayoutParams(-1,dp(9)));add(budgetCard,text("Estimated from recorded current, voltage and power factor.",11,MUTED),0);
         LinearLayout link=card(root);
-        add(link,text("SENSOR CONNECTION",12,ACCENT),8);status=text("Not connected",15,TEXT);add(link,status,4);
-        deviceLabel=text("Choose Bluetooth Classic or LE",12,MUTED);add(link,deviceLabel,12);
-        connect=button("Connect sensor",true);add(link,connect,8);connect.setOnClickListener(v->choose());
-        disconnect=button("Disconnect",false);add(link,disconnect,0);disconnect.setEnabled(false);disconnect.setOnClickListener(v->stop());
+        TextView cn=text("Sensor",17,TEXT);bold(cn);add(link,cn,4);
+        status=text("Not connected",14,MUTED);add(link,status,3);deviceLabel=text("Bluetooth Classic or LE",12,MUTED);add(link,deviceLabel,9);
+        LinearLayout buttons=horizontal();connect=button("Connect",true);disconnect=button("Disconnect",false);
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,dp(44),1);cp.rightMargin=dp(8);buttons.addView(connect,cp);buttons.addView(disconnect,new LinearLayout.LayoutParams(0,dp(44),1));add(link,buttons,0);
+        connect.setOnClickListener(v->choose());disconnect.setEnabled(false);disconnect.setOnClickListener(v->stop());
+        TextView report=text("Today's report",20,TEXT);bold(report);add(root,report,10);
+        LinearLayout reportBox=column();reportBox.setBackground(tileBackground(CARD,16));reportBox.setPadding(dp(15),dp(15),dp(15),dp(15));add(root,reportBox,10);
+        dayEnergy=reportRow(reportBox,0,"Estimated energy","0.000 kWh");
+        separator(reportBox);
+        dayCost=reportRow(reportBox,1,"Estimated cost","Set tariff");
+        separator(reportBox);
+        dayStatus=text("Only recorded monitoring time counts.",12,MUTED);add(reportBox,dayStatus,0);
+        LinearLayout budgetCard=card(root);
+        TextView bl=text("Monthly budget",17,TEXT);bold(bl);add(budgetCard,bl,8);
+        budgetText=text("Set a tariff and budget in Manage",16,NAVY);bold(budgetText);add(budgetCard,budgetText,10);
+        budgetProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);budgetProgress.setMax(100);budgetProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));budgetCard.addView(budgetProgress,new LinearLayout.LayoutParams(-1,dp(9)));add(budgetCard,text("Estimates use recorded current and your settings.",11,MUTED),0);
         alert=text("Readings and estimates are informational only.",12,MUTED);add(root,alert,12);
         LinearLayout rawCard=card(root);Button rawToggle=button("Show serial diagnostics",false);add(rawCard,rawToggle,0);
         raw=text("No incoming lines",12,TEXT);raw.setTypeface(Typeface.MONOSPACE);raw.setVisibility(View.GONE);add(rawCard,raw,0);
         rawToggle.setOnClickListener(v->{boolean visible=raw.getVisibility()==View.VISIBLE;raw.setVisibility(visible?View.GONE:View.VISIBLE);rawToggle.setText(visible?"Show serial diagnostics":"Hide serial diagnostics");});
     }
+    private void separator(LinearLayout l){View line=new View(this);line.setBackgroundColor(BORDER);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(1));p.setMargins(0,dp(12),0,dp(12));l.addView(line,p);}
+    private TextView reportRow(LinearLayout parent,int kind,String label,String amount){
+        LinearLayout row=horizontal();row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView icon=text(kind==0?"kWh":"₦",kind==0?13:27,kind==0?ACCENT:NAVY);icon.setGravity(Gravity.CENTER);icon.setBackground(round(kind==0?0xffe4f1e8:0xffe3ebf2,13));row.addView(icon,new LinearLayout.LayoutParams(dp(43),dp(43)));
+        LinearLayout col=column();col.setPadding(dp(12),0,0,0);TextView l=text(label,13,MUTED);col.addView(l);TextView val=text(amount,23,TEXT);bold(val);col.addView(val);row.addView(col,new LinearLayout.LayoutParams(0,-2,1));add(parent,row,0);return val;
+    }
     private void buildHistory(LinearLayout root){
         TextView heading=text("Your energy history",25,TEXT);bold(heading);add(root,heading,3);
         add(root,text("Readings are stored on this phone, even after closing the app.",13,MUTED),14);
         LinearLayout filters=horizontal();String[] names={"Today","7 days","30 days"};int[] days={1,7,30};
-        for(int i=0;i<3;i++){final int n=days[i];Button x=button(names[i],i==0);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);p.setMargins(0,0,dp(5),0);filters.addView(x,p);x.setOnClickListener(v->{historyDays=n;for(int k=0;k<3;k++){Button f=(Button)filters.getChildAt(k);boolean is=days[k]==n;f.setBackground(round(is?ACCENT:0xff20464d,12));f.setTextColor(is?BG:TEXT);}refreshStats();});}add(root,filters,14);
+        for(int i=0;i<3;i++){final int n=days[i];Button x=button(names[i],i==0);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);p.setMargins(0,0,dp(5),0);filters.addView(x,p);x.setOnClickListener(v->{historyDays=n;for(int k=0;k<3;k++){Button f=(Button)filters.getChildAt(k);boolean is=days[k]==n;f.setBackground(round(is?NAVY:CARD,12));f.setTextColor(is?Color.WHITE:TEXT);}refreshStats();});}add(root,filters,14);
         LinearLayout card=card(root);
         historyTotal=text("No saved readings",18,TEXT);bold(historyTotal);add(card,historyTotal,10);
         historyBars=new HistoryBars();card.addView(historyBars,new LinearLayout.LayoutParams(-1,dp(150)));
@@ -194,7 +210,7 @@ public final class MainActivity extends Activity {
     private EditText field(LinearLayout l,String label,String content,boolean number) {
         TextView lab=text(label,12,MUTED);add(l,lab,3);EditText e=new EditText(this);e.setText(content);e.setTextSize(15);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setSingleLine(true);
         e.setInputType(number?android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL:android.text.InputType.TYPE_CLASS_TEXT);
-        e.setPadding(dp(12),dp(10),dp(12),dp(10));e.setBackground(tileBackground(0xff0b202a,12));add(l,e,10);return e;
+        e.setPadding(dp(12),dp(10),dp(12),dp(10));e.setBackground(tileBackground(0xfff4f8f8,9));add(l,e,10);return e;
     }
     private void buildSettings(LinearLayout root){
         TextView title=text("Manage your electricity",24,TEXT);bold(title);add(root,title,3);add(root,text("Set assumptions, cost goals and device profiles.",13,MUTED),14);
@@ -406,7 +422,7 @@ public final class MainActivity extends Activity {
             public void state(String s,boolean linked,boolean busy){runOnUiThread(()->{
                 if(session!=id||isFinishing())return;
                 connected=linked;
-                connectionBadge.setText(linked?"LIVE":busy?"CONNECTING":"OFFLINE");connectionBadge.setTextColor(linked?ACCENT:MUTED);
+                connectionBadge.setText(linked?"Connected":busy?"Connecting":"Not connected");connectionBadge.setTextColor(linked?ACCENT:MUTED);
                 if(!linked&&!busy)dbWorker.execute(()->dataStore.newSession());
                 status.setText(s);connect.setEnabled(!busy&&!linked);disconnect.setEnabled(busy||linked);
                 if(!linked&&!busy){value.setText("-- A");watts.setText("Estimated power -- W");updated.setText("Not receiving readings");}
@@ -438,7 +454,7 @@ public final class MainActivity extends Activity {
     }
     private void stop() {
         session++;serial.disconnect();ble.disconnect();stopScan();dbWorker.execute(()->dataStore.newSession());connected=false;lastReading=0;
-        connectionBadge.setText("OFFLINE");connectionBadge.setTextColor(MUTED);watts.setText("Estimated power -- W");
+        connectionBadge.setText("Not connected");connectionBadge.setTextColor(MUTED);watts.setText("Estimated power -- W");
         status.setText("Disconnected");connect.setEnabled(true);disconnect.setEnabled(false);
         value.setText("-- A");updated.setText("Not receiving readings");
     }
@@ -448,7 +464,7 @@ public final class MainActivity extends Activity {
         Chart(){super(MainActivity.this);}
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);float w=getWidth(),h=getHeight(),top=dp(10),bottom=h-dp(20);
-            paint.setColor(0xff27505a);paint.setStrokeWidth(dp(1));paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(BORDER);paint.setStrokeWidth(dp(1));paint.setStyle(Paint.Style.STROKE);
             for(int i=0;i<4;i++){float y=top+(bottom-top)*i/3;canvas.drawLine(0,y,w,y,paint);}
             if(samples.isEmpty())return;
             double max=0.1;for(double n:samples)max=Math.max(max,n);
@@ -456,7 +472,8 @@ public final class MainActivity extends Activity {
             canvas.drawText(String.format(Locale.US,"%.2f A",max),0,dp(9),paint);
             Path path=new Path();int i=0,n=samples.size();
             for(double x:samples){float px=n==1?w/2:w*i/(n-1),py=bottom-(float)(x/max)*(bottom-top);if(i++==0)path.moveTo(px,py);else path.lineTo(px,py);}
-            paint.setColor(ACCENT);paint.setStrokeWidth(dp(2));paint.setStyle(Paint.Style.STROKE);
+            Path fill=new Path(path);if(n>1){fill.lineTo(w,bottom);fill.lineTo(0,bottom);fill.close();paint.setColor(0xffe3f2eb);paint.setStyle(Paint.Style.FILL);canvas.drawPath(fill,paint);}
+            paint.setColor(NAVY);paint.setStrokeWidth(dp(2.4f));paint.setStyle(Paint.Style.STROKE);
             canvas.drawPath(path,paint);if(n==1){paint.setStyle(Paint.Style.FILL);canvas.drawCircle(w/2,bottom-(float)(samples.peek()/max)*(bottom-top),dp(3),paint);}
         }
     }
@@ -471,9 +488,27 @@ public final class MainActivity extends Activity {
             int count=Math.min(24,values.length()),start=values.length()-count;double max=.001;
             for(int i=start;i<values.length();i++)max=Math.max(max,values.optJSONObject(i).optDouble("kwh"));
             float slot=w/count;
-            for(int i=0;i<count;i++){double x=values.optJSONObject(start+i).optDouble("kwh");float height=(float)(x/max)*(bottom-top);paint.setColor(ACCENT);canvas.drawRoundRect(slot*i+dp(2),bottom-height,slot*(i+1)-dp(2),bottom,dp(3),dp(3),paint);}
+            for(int i=0;i<count;i++){double x=values.optJSONObject(start+i).optDouble("kwh");float height=(float)(x/max)*(bottom-top);paint.setColor(i==count-1?ACCENT:NAVY);canvas.drawRoundRect(slot*i+dp(2),bottom-height,slot*(i+1)-dp(2),bottom,dp(3),dp(3),paint);}
             paint.setColor(MUTED);paint.setTextSize(dp(10));canvas.drawText(String.format(Locale.US,"%.3f kWh",max),0,dp(10),paint);
         }
+    }
+
+    private final class NavGlyph extends android.graphics.drawable.Drawable {
+        final int kind,color;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        NavGlyph(int type,int tint){kind=type;color=tint;}
+        @Override public void draw(Canvas c){
+            Rect b=getBounds();c.save();c.translate(b.left,b.top);c.scale(b.width()/24f,b.height()/24f);
+            p.setColor(color);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+            Path q=new Path();
+            if(kind==0){q.moveTo(3,11);q.lineTo(12,3);q.lineTo(21,11);q.moveTo(6,10);q.lineTo(6,21);q.lineTo(18,21);q.lineTo(18,10);q.moveTo(10,21);q.lineTo(10,15);q.lineTo(14,15);q.lineTo(14,21);c.drawPath(q,p);}
+            else if(kind==1){c.drawRoundRect(4,13,8,21,1,1,p);c.drawRoundRect(10,8,14,21,1,1,p);c.drawRoundRect(16,3,20,21,1,1,p);}
+            else if(kind==2){c.drawCircle(12,12,9,p);q.moveTo(5,13);q.lineTo(9,13);q.lineTo(11,8);q.lineTo(14,16);q.lineTo(16,12);q.lineTo(19,12);c.drawPath(q,p);}
+            else{c.drawLine(4,6,20,6,p);c.drawLine(4,12,20,12,p);c.drawLine(4,18,20,18,p);p.setStyle(Paint.Style.FILL);c.drawCircle(9,6,2.4f,p);c.drawCircle(16,12,2.4f,p);c.drawCircle(11,18,2.4f,p);}
+            c.restore();
+        }
+        @Override public void setAlpha(int a){p.setAlpha(a);}
+        @Override public void setColorFilter(ColorFilter f){p.setColorFilter(f);}
+        @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
     }
 
 }
