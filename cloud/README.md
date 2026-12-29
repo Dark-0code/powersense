@@ -1,0 +1,2 @@
+# PowerSense Cloud
+A small stateless, HTTPS-hosted inference service. POST `/api/v1/insights` with timestamped current values, hourly aggregate energy estimates, and optional device profiles. Run `python -m unittest -v` to check analytics. Run `pip install -r requirements.txt` then `gunicorn server:app`. No sensor data is retained by this application; a hosting provider may retain request metadata. This service cannot measure true power or definitively identify devices from aggregate RMS current. For development only, do not use to control mains equipment.
